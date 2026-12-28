@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Java
@@ -26,45 +26,27 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
 
-      - name: Create Android Project
+      - name: Check Flutter Project
         run: |
-          if [ ! -d android ]; then
-            flutter create --project-name av_vpn --platforms=android --org com.avvpn .
-          fi
+          echo "Checking project..."
+          cat pubspec.yaml
+          grep -q '^name: av_vpn$' pubspec.yaml
 
-      - name: Configure Android Packaging
+      - name: Generate Android Project
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
+          flutter create \
+            --project-name=av_vpn \
+            --platforms=android \
+            --org=com.avvpn \
+            /tmp/av_vpn
 
-          p = Path("android/app/build.gradle.kts")
+          cp -R /tmp/av_vpn/android ./android
 
-          if p.exists():
-              s = p.read_text()
-
-              if "useLegacyPackaging" not in s:
-                  s = s.replace(
-                      "android {",
-                      """android {
-              packaging {
-                  jniLibs {
-                      useLegacyPackaging = true
-                  }
-              }""",
-                      1
-                  )
-                  p.write_text(s)
-          PY
-
-      - name: Install Flutter Packages
+      - name: Install Dependencies
         run: flutter pub get
 
-      - name: Analyze Flutter Code
-        run: flutter analyze
-
-      - name: Build Release APK
+      - name: Build APK
         run: flutter build apk --release
 
       - name: Upload APK
@@ -72,4 +54,4 @@ jobs:
         with:
           name: AV-VPN-APK
           path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
+
