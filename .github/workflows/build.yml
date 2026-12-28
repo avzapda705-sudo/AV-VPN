@@ -1,36 +1,46 @@
 
+name: AV VPN APK Build
+
 on:
+  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+      - master
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Setup Java
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java Setup
         uses: actions/setup-java@v4
         with:
-          distribution: 'zulu'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
+      - name: Flutter Setup
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.26.0'
-          channel: 'stable'
+          channel: stable
 
-      - name: Get packages
+      - name: Create Android Project
+        run: |
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.avvpn .
+          fi
+
+      - name: Get Packages
         run: flutter pub get
-        working-directory: .
 
       - name: Build APK
         run: flutter build apk --release
-        working-directory: .
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: my-personal-vpn-apk
+          name: AV-VPN-APK
           path: build/app/outputs/flutter-apk/app-release.apk
