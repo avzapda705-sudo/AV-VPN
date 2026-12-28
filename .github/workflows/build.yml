@@ -26,17 +26,66 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
-      - name: Create Android Project
+      - name: Generate Android Files
         run: |
           if [ ! -d android ]; then
             flutter create --platforms=android --org com.avvpn .
           fi
 
-      - name: Get Packages
+      - name: Configure OpenVPN Native Libraries
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          for name in [
+              "android/app/build.gradle.kts",
+              "android/app/build.gradle"
+          ]:
+              p = Path(name)
+              if not p.exists():
+                  continue
+
+              s = p.read_text()
+
+              if "useLegacyPackaging" in s:
+                  break
+
+              lines = s.splitlines()
+              depth = 0
+              inside = False
+              output = []
+
+              for line in lines:
+                  if line.strip().startswith("android {"):
+                      inside = True
+                      depth = 1
+                      output.append(line)
+                      continue
+
+                  if inside:
+                      depth += line.count("{") - line.count("}")
+                      if depth == 0:
+                          output.extend([
+                              "    packaging {",
+                              "        jniLibs {",
+                              "            useLegacyPackaging = true",
+                              "        }",
+                              "    }"
+                          ])
+                          inside = False
+
+                  output.append(line)
+
+              p.write_text("\n".join(output) + "\n")
+              break
+          PY
+
+      - name: Install Packages
         run: flutter pub get
 
-      - name: Build APK
+      - name: Build Release APK
         run: flutter build apk --release
 
       - name: Upload APK
