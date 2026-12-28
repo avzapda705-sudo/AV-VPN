@@ -13,77 +13,56 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Java Setup
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Flutter Setup
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Generate Android Files
+      - name: Create Android Project
         run: |
           if [ ! -d android ]; then
-            flutter create --platforms=android --org com.avvpn .
+            flutter create --project-name av_vpn --platforms=android --org com.avvpn .
           fi
 
-      - name: Configure OpenVPN Native Libraries
+      - name: Configure Android Packaging
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          for name in [
-              "android/app/build.gradle.kts",
-              "android/app/build.gradle"
-          ]:
-              p = Path(name)
-              if not p.exists():
-                  continue
+          p = Path("android/app/build.gradle.kts")
 
+          if p.exists():
               s = p.read_text()
 
-              if "useLegacyPackaging" in s:
-                  break
-
-              lines = s.splitlines()
-              depth = 0
-              inside = False
-              output = []
-
-              for line in lines:
-                  if line.strip().startswith("android {"):
-                      inside = True
-                      depth = 1
-                      output.append(line)
-                      continue
-
-                  if inside:
-                      depth += line.count("{") - line.count("}")
-                      if depth == 0:
-                          output.extend([
-                              "    packaging {",
-                              "        jniLibs {",
-                              "            useLegacyPackaging = true",
-                              "        }",
-                              "    }"
-                          ])
-                          inside = False
-
-                  output.append(line)
-
-              p.write_text("\n".join(output) + "\n")
-              break
+              if "useLegacyPackaging" not in s:
+                  s = s.replace(
+                      "android {",
+                      """android {
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }""",
+                      1
+                  )
+                  p.write_text(s)
           PY
 
-      - name: Install Packages
+      - name: Install Flutter Packages
         run: flutter pub get
+
+      - name: Analyze Flutter Code
+        run: flutter analyze
 
       - name: Build Release APK
         run: flutter build apk --release
@@ -93,3 +72,4 @@ jobs:
         with:
           name: AV-VPN-APK
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
