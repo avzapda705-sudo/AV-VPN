@@ -6,9 +6,7 @@ import 'package:csv/csv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:openvpn_flutter/openvpn_flutter.dart';
 
-void main() {
-  runApp(const AVVPN());
-}
+void main() => runApp(const AVVPN());
 
 const bg = Color(0xFF071A2A);
 const panel = Color(0xFF142D43);
@@ -20,24 +18,33 @@ class AVVPN extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      debugShowCheckedModeBanner: false,
       title: 'AV VPN',
-      theme: ThemeData.dark().copyWith(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
         scaffoldBackgroundColor: bg,
         colorScheme: const ColorScheme.dark(primary: mint),
+        useMaterial3: true,
       ),
       home: const HomePage(),
     );
   }
 }
 
-class Server {
+class VPNServer {
   final String country;
   final String code;
   final String host;
+  final String ip;
   final String config;
 
-  Server(this.country, this.code, this.host, this.config);
+  VPNServer({
+    required this.country,
+    required this.code,
+    required this.host,
+    required this.ip,
+    required this.config,
+  });
 
   String get flag {
     if (code.length != 2) return '🌐';
@@ -55,20 +62,23 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  late OpenVPN vpn;
+  late final OpenVPN vpn;
 
-  List<Server> servers = [];
-  Server? selected;
+  List<VPNServer> servers = [];
+  List<VPNServer> recent = [];
+
+  VPNServer? selected;
 
   VPNStage stage = VPNStage.disconnected;
+
+  Set<String> favourites = {};
 
   int page = 0;
   bool loading = false;
   String search = '';
   String status = 'Unprotected';
 
-  final Set<String> favourites = {};
-  final List<Server> recent = [];
+  bool get connected => stage == VPNStage.connected;
 
   @override
   void initState() {
@@ -77,6 +87,7 @@ class _HomePageState extends State<HomePage> {
     vpn = OpenVPN(
       onVpnStageChanged: (value, raw) {
         if (!mounted) return;
+
         setState(() {
           stage = value;
           status = value == VPNStage.connected
@@ -89,29 +100,41 @@ class _HomePageState extends State<HomePage> {
       onVpnStatusChanged: (value) {},
     );
 
-    vpn.initialize(localizedDescription: 'AV VPN');
-    loadSaved();
+    initializeVPN();
+    loadFavourites();
     loadServers();
   }
 
-  bool get connected => stage == VPNStage.connected;
+  Future<void> initializeVPN() async {
+    await vpn.initialize(
+      localizedDescription: 'AV VPN',
+    );
+  }
 
-  Future<void> loadSaved() async {
+  Future<void> loadFavourites() async {
     final prefs = await SharedPreferences.getInstance();
+
     if (!mounted) return;
 
     setState(() {
-      favourites.addAll(
-        prefs.getStringList('favourites') ?? [],
-      );
+      favourites = (prefs.getStringList('av_favourites') ?? []).toSet();
     });
   }
 
   Future<void> saveFavourites() async {
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setStringList(
-      'favourites',
+      'av_favourites',
       favourites.toList(),
+    );
+  }
+
+  void message(String text) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text)),
     );
   }
 
@@ -121,10 +144,10 @@ class _HomePageState extends State<HomePage> {
     try {
       final response = await http.get(
         Uri.parse('https://www.vpngate.net/api/iphone/'),
-      ).timeout(const Duration(seconds: 25));
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
-        throw Exception('Server unavailable');
+        throw Exception('Server error');
       }
 
       final data = utf8.decode(
@@ -135,30 +158,38 @@ class _HomePageState extends State<HomePage> {
       final lines = data
           .split(RegExp(r'\r?\n'))
           .where((line) => !line.startsWith('*'))
-          .join('\n');
+          .toList();
+
+      if (lines.length < 3) {
+        throw Exception('Invalid server list');
+      }
+
+      final csvData = lines.join('\n');
 
       final rows = const CsvToListConverter(
         shouldParseNumbers: false,
-      ).convert(lines);
+      ).convert(csvData);
 
-      final result = <Server>[];
+      final List<VPNServer> result = [];
 
       for (final row in rows.skip(1)) {
         if (row.length < 15) continue;
 
         final config = row[14].toString().trim();
-
         if (config.isEmpty) continue;
 
         try {
           base64Decode(config);
 
-          result.add(Server(
-            row[5].toString(),
-            row[6].toString(),
-            row[0].toString(),
-            config,
-          ));
+          result.add(
+            VPNServer(
+              country: row[5].toString(),
+              code: row[6].toString(),
+              host: row[0].toString(),
+              ip: row[1].toString(),
+              config: config,
+            ),
+          );
         } catch (_) {}
       }
 
@@ -166,20 +197,28 @@ class _HomePageState extends State<HomePage> {
 
       setState(() {
         servers = result;
-        if (selected == null && result.isNotEmpty) {
-          selected = result.first;
+
+        if (selected == null && servers.isNotEmpty) {
+          selected = servers.first;
         }
       });
+
     } catch (e) {
-      showMessage('Unable to load free servers. Try again.');
+      message('Free servers load failed. Please retry.');
     }
 
-    if (mounted) setState(() => loading = false);
+    if (mounted) {
+      setState(() => loading = false);
+    }
   }
 
-  Future<void> connectVPN(Server server) async {
+  Future<void> connectServer(VPNServer server) async {
+    if (stage.isConnecting) return;
+
     try {
-      final config = utf8.decode(base64Decode(server.config));
+      final config = utf8.decode(
+        base64Decode(server.config),
+      );
 
       setState(() {
         selected = server;
@@ -194,36 +233,34 @@ class _HomePageState extends State<HomePage> {
       );
 
       if (!started) {
-        showMessage('VPN permission not granted');
-      } else {
-        recent.removeWhere((s) => s.host == server.host);
-        recent.insert(0, server);
+        message('VPN permission denied');
+        return;
       }
+
+      recent.removeWhere((s) => s.ip == server.ip);
+      recent.insert(0, server);
+
+      if (recent.length > 10) {
+        recent.removeLast();
+      }
+
     } catch (e) {
-      showMessage('Connection failed. Try another server.');
+      message('Connection failed. Try another server.');
     }
   }
 
   Future<void> toggleVPN() async {
-    if (connected) {
+    if (connected || stage.isConnecting) {
       await vpn.disconnect();
       return;
     }
 
     if (servers.isEmpty) {
-      showMessage('No free servers available');
+      message('No free servers available');
       return;
     }
 
-    await connectVPN(selected ?? servers.first);
-  }
-
-  void showMessage(String text) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text)),
-    );
+    await connectServer(selected ?? servers.first);
   }
 
   @override
@@ -239,18 +276,18 @@ class _HomePageState extends State<HomePage> {
         child: IndexedStack(
           index: page,
           children: [
-            connectPage(),
-            locationsPage(),
-            settingsPage(),
+            connectScreen(),
+            locationsScreen(),
+            settingsScreen(),
           ],
         ),
       ),
       bottomNavigationBar: NavigationBar(
         backgroundColor: panel,
         selectedIndex: page,
-        indicatorColor: mint.withOpacity(.2),
-        onDestinationSelected: (v) {
-          setState(() => page = v);
+        indicatorColor: mint.withOpacity(0.2),
+        onDestinationSelected: (value) {
+          setState(() => page = value);
         },
         destinations: const [
           NavigationDestination(
@@ -270,7 +307,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget connectPage() {
+  Widget connectScreen() {
     return Column(
       children: [
         Container(
@@ -295,6 +332,7 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ),
+
         Expanded(
           child: Container(
             width: double.infinity,
@@ -304,8 +342,8 @@ class _HomePageState extends State<HomePage> {
               children: [
                 const Icon(
                   Icons.public,
-                  size: 220,
-                  color: Color(0xFF244E75),
+                  size: 240,
+                  color: Color(0xFF24517A),
                 ),
                 GestureDetector(
                   onTap: toggleVPN,
@@ -331,38 +369,55 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+
         ListTile(
           tileColor: panel,
-          contentPadding: const EdgeInsets.all(15),
           leading: Text(
             selected?.flag ?? '🌐',
             style: const TextStyle(fontSize: 28),
           ),
-          title: Text(
-            selected == null
-                ? 'Automatic'
-                : selected!.country,
-          ),
-          subtitle: const Text('Selected VPN Location'),
+          title: Text(selected?.country ?? 'Automatic'),
+          subtitle: const Text('Selected location'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => setState(() => page = 1),
         ),
-        const SizedBox(height: 15),
+
+        const SizedBox(height: 10),
+
         const Text(
-          'AV VPN • All Available Servers Free',
+          'AV VPN • FREE SERVERS',
           style: TextStyle(color: mint),
         ),
+
         const SizedBox(height: 20),
+
+        SizedBox(
+          height: 90,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: recent.map((s) {
+              return Padding(
+                padding: const EdgeInsets.all(8),
+                child: ActionChip(
+                  avatar: Text(s.flag),
+                  label: Text(s.country),
+                  onPressed: () => connectServer(s),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
       ],
     );
   }
 
-  Widget locationsPage() {
+  Widget locationsScreen() {
     final filtered = servers.where((s) {
       return s.country.toLowerCase().contains(
             search.toLowerCase(),
           ) ||
-          s.host.toLowerCase().contains(search.toLowerCase());
+          s.host.toLowerCase().contains(search.toLowerCase()) ||
+          s.ip.contains(search);
     }).toList();
 
     return Column(
@@ -383,6 +438,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18),
           child: Row(
@@ -400,28 +456,28 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ),
-        if (loading) const LinearProgressIndicator(color: mint),
+
+        if (loading)
+          const LinearProgressIndicator(color: mint),
+
         Expanded(
           child: filtered.isEmpty
-              ? Center(
-                  child: TextButton(
-                    onPressed: loadServers,
-                    child: const Text('Refresh Servers'),
-                  ),
+              ? const Center(
+                  child: Text('No free servers found'),
                 )
               : ListView.builder(
                   itemCount: filtered.length,
                   itemBuilder: (context, index) {
-                    final server = filtered[index];
-                    final key = '${server.host}|${server.country}';
+                    final s = filtered[index];
+                    final key = '${s.ip}|${s.country}';
 
                     return ListTile(
                       leading: Text(
-                        server.flag,
+                        s.flag,
                         style: const TextStyle(fontSize: 27),
                       ),
-                      title: Text(server.country),
-                      subtitle: Text(server.host),
+                      title: Text(s.country),
+                      subtitle: Text(s.host),
                       trailing: IconButton(
                         icon: Icon(
                           favourites.contains(key)
@@ -440,7 +496,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                       onTap: () {
                         setState(() {
-                          selected = server;
+                          selected = s;
                           page = 0;
                         });
                       },
@@ -452,7 +508,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget settingsPage() {
+  Widget settingsScreen() {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -463,35 +519,48 @@ class _HomePageState extends State<HomePage> {
             fontWeight: FontWeight.bold,
           ),
         ),
+
         const SizedBox(height: 20),
+
         ListTile(
           tileColor: panel,
           leading: const Icon(Icons.refresh, color: mint),
           title: const Text('Refresh Free Servers'),
           onTap: loadServers,
         ),
+
         const SizedBox(height: 12),
+
         ListTile(
           tileColor: panel,
           leading: const Icon(Icons.star, color: mint),
           title: const Text('Favourite Servers'),
           subtitle: Text('${favourites.length} saved'),
         ),
+
         const SizedBox(height: 25),
+
         const Text(
           'About AV VPN',
-          style: TextStyle(fontSize: 20),
+          style: TextStyle(fontSize: 21),
         ),
+
         const SizedBox(height: 10),
+
         const Text(
           'AV VPN uses volunteer-operated public VPN Gate servers. '
-          'Server availability and speed are not guaranteed. '
+          'Server speed and availability are not guaranteed. '
           'Avoid using public servers for banking or sensitive activity.',
-          style: TextStyle(color: Colors.white70, height: 1.5),
+          style: TextStyle(
+            color: Colors.white70,
+            height: 1.5,
+          ),
         ),
-        const SizedBox(height: 15),
+
+        const SizedBox(height: 20),
+
         const Text(
-          'NO VIP • NO SUBSCRIPTION • FREE SERVERS',
+          'NO VIP • NO PREMIUM • FREE SERVERS',
           style: TextStyle(color: mint),
         ),
       ],
